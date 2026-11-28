@@ -152,10 +152,12 @@ Una vez iniciada la aplicación, explora la documentación interactiva Swagger e
 ### Resumen de Endpoints Principales
 
 #### 🔐 Autenticación y Usuarios
-- `POST /register`: Registro de un nuevo usuario.
-- `POST /token`: Autenticación y creación de una sesión persistente (`OAuth2PasswordRequestForm`).
+- `POST /auth/request-code`: Envía un código temporal de seis dígitos al correo registrado.
+- `POST /auth/verify-code`: Verifica el código y crea una sesión persistente.
 - `POST /logout`: Revoca la sesión actual al cerrar sesión explícitamente.
 - `GET /users/me`: Información del usuario actual autenticado.
+
+El acceso no solicita contraseñas. Los códigos vencen en 10 minutos y permiten hasta cinco intentos. El primer correo verificado crea la cuenta administradora inicial; después, el administrador crea los demás usuarios desde Gestión de usuarios. Para enviar correos configura `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` y TLS/SSL en el entorno. Sin estos datos, el envío de códigos no estará disponible.
 
 #### 📍 Ubicaciones (`/locations`)
 - `GET /locations`: Obtiene todas las ubicaciones almacenadas.
