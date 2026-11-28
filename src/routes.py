@@ -254,6 +254,7 @@ def request_email_login_code(payload: dict, db: Session = Depends(get_db)):
         return {"message": "Si el correo está autorizado, recibirás un código de acceso."}
     recent = db.query(EmailLoginCode).filter(
         EmailLoginCode.email == email,
+        EmailLoginCode.consumed_at.is_(None),
         EmailLoginCode.created_at >= now - timedelta(seconds=60)
     ).first()
     if recent:
