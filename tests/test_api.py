@@ -8,6 +8,7 @@ from sqlalchemy.orm import sessionmaker
 
 from database import get_db
 from src.models import Base
+from src import routes as api_routes
 from src.routes import GEOCODE_CACHE, address_number_tokens_match, clean_address_for_geocoding
 from src.main import app
 
@@ -45,9 +46,11 @@ client = TestClient(app)
 
 
 def admin_headers():
-    response = client.post("/register", json={"email": "jorgebotero190@gmail.com", "password": "Password123!"})
-    assert response.status_code == 201, response.text
-    token = client.post("/token", data={"username": "jorgebotero190@gmail.com", "password": "Password123!"})
+    sent = []
+    api_routes.send_login_code = lambda email, code: sent.append((email, code))
+    requested = client.post("/auth/request-code", json={"email": "admin@rutaclara.test"})
+    assert requested.status_code == 200, requested.text
+    token = client.post("/auth/verify-code", json={"email": "admin@rutaclara.test", "code": sent[-1][1]})
     assert token.status_code == 200, token.text
     return {"Authorization": f"Bearer {token.json()['access_token']}"}
 
@@ -58,33 +61,38 @@ def test_health_check():
     assert response.json() == {"status": "ok", "version": "1.1.0"}
 
 
-def test_user_registration_and_login():
-    reg_payload = {
-        "email": "jorgebotero190@gmail.com",
-        "password": "Password123!"
-    }
-    res_reg = client.post("/register", json=reg_payload)
-    assert res_reg.status_code == 201
-    data = res_reg.json()
-    assert data["email"] == "jorgebotero190@gmail.com"
-    assert "id" in data
+def test_passwordless_email_login_and_session():
+    sent = []
+    api_routes.send_login_code = lambda email, code: sent.append((email, code))
+    requested = client.post("/auth/request-code", json={"email": "admin@rutaclara.test"})
+    assert requested.status_code == 200
+    assert requested.json()["message"]
+    assert sent and sent[0][0] == "admin@rutaclara.test"
 
-    # Login
-    login_data = {
-        "username": "jorgebotero190@gmail.com",
-        "password": "Password123!"
-    }
-    res_login = client.post("/token", data=login_data)
-    assert res_login.status_code == 200
-    token_json = res_login.json()
-    assert "access_token" in token_json
-    assert token_json["token_type"] == "bearer"
+    verified = client.post("/auth/verify-code", json={"email": "admin@rutaclara.test", "code": sent[0][1]})
+    assert verified.status_code == 200, verified.text
+    token = verified.json()
+    assert token["token_type"] == "bearer"
+    headers = {"Authorization": f"Bearer {token['access_token']}"}
+    me = client.get("/users/me", headers=headers)
+    assert me.status_code == 200
+    assert me.json()["email"] == "admin@rutaclara.test"
+    assert me.json()["role"] == "admin"
 
-    # Fetch user info
-    headers = {"Authorization": f"Bearer {token_json['access_token']}"}
-    res_me = client.get("/users/me", headers=headers)
-    assert res_me.status_code == 200
-    assert res_me.json()["email"] == "jorgebotero190@gmail.com"
+    reused = client.post("/auth/verify-code", json={"email": "admin@rutaclara.test", "code": sent[0][1]})
+    assert reused.status_code == 401
+    assert client.post("/token", data={"username": "admin@rutaclara.test", "password": "anything"}).status_code == 410
+
+
+def test_email_login_rejects_wrong_code_and_limits_attempts():
+    sent = []
+    api_routes.send_login_code = lambda email, code: sent.append(code)
+    client.post("/auth/request-code", json={"email": "admin@rutaclara.test"})
+    for attempt in range(5):
+        response = client.post("/auth/verify-code", json={"email": "admin@rutaclara.test", "code": "000000"})
+        assert response.status_code == 401
+    valid = client.post("/auth/verify-code", json={"email": "admin@rutaclara.test", "code": sent[0]})
+    assert valid.status_code == 401
 
 
 def test_delivery_routes_crud():
