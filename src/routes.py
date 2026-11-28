@@ -25,12 +25,10 @@ from fastapi import (
 from sqlalchemy import and_, or_
 from sqlalchemy.exc import IntegrityError
 from fastapi.responses import Response, FileResponse
-from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 
 from database import get_db
 from src.auth import (
-    authenticate_user,
     get_current_active_user,
     get_current_admin_user,
     get_password_hash,
