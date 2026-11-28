@@ -157,7 +157,7 @@ Una vez iniciada la aplicación, explora la documentación interactiva Swagger e
 - `POST /logout`: Revoca la sesión actual al cerrar sesión explícitamente.
 - `GET /users/me`: Información del usuario actual autenticado.
 
-El acceso no solicita contraseñas. Los códigos vencen en 10 minutos y permiten hasta cinco intentos. El primer correo verificado crea la cuenta administradora inicial; después, el administrador crea los demás usuarios desde Gestión de usuarios. Para enviar correos configura `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` y TLS/SSL en el entorno. Sin estos datos, el envío de códigos no estará disponible.
+El acceso no solicita contraseñas. Los códigos vencen en 10 minutos y permiten hasta cinco intentos. En producción configura `INITIAL_ADMIN_EMAIL` con el correo autorizado para crear la primera cuenta administradora; después, el administrador crea los demás usuarios desde Gestión de usuarios. Para enviar correos configura `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` y TLS/SSL en el entorno. Sin estos datos, el envío de códigos no estará disponible.
 
 #### 📍 Ubicaciones (`/locations`)
 - `GET /locations`: Obtiene todas las ubicaciones almacenadas.
