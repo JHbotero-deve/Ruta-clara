@@ -48,6 +48,26 @@ class UserSession(Base):
     user = relationship("User")
 
 
+class EmailLoginCode(Base):
+    __tablename__ = "email_login_codes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    email = Column(String(320), nullable=False, index=True)
+    code_hash = Column(String(64), nullable=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    attempts = Column(Integer, nullable=False, default=0)
+    consumed_at = Column(DateTime, nullable=True)
+
+
+class InitialAdminClaim(Base):
+    __tablename__ = "initial_admin_claims"
+
+    id = Column(Integer, primary_key=True)
+    email = Column(String(320), nullable=False, unique=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)
+
+
 class DeliveryRoute(Base):
     """Agrupador de paradas en una ruta específica (ej. Mañana, Tarde, Envigado)."""
     __tablename__ = "delivery_routes"
@@ -184,7 +204,7 @@ class UserBase(BaseModel):
 class UserCreate(BaseModel):
     username: Optional[str] = None
     email: Optional[str] = None
-    password: str
+    password: Optional[str] = None
     role: Optional[str] = None
 
 

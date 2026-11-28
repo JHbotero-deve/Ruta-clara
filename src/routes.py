@@ -1,6 +1,8 @@
 import hashlib
+import hmac
 import logging
 import secrets
+import smtplib
 import pytesseract
 import unicodedata
 
@@ -14,26 +16,26 @@ import urllib.request
 from collections import OrderedDict
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
+from email.message import EmailMessage
 from typing import List, Optional
 
 from fastapi import (
     APIRouter, Depends, HTTPException, Query, status
 )
 from sqlalchemy import and_, or_
+from sqlalchemy.exc import IntegrityError
 from fastapi.responses import Response, FileResponse
-from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 
 from database import get_db
 from src.auth import (
-    authenticate_user,
     get_current_active_user,
     get_current_admin_user,
     get_password_hash,
     oauth2_scheme,
 )
 from src.models import (
-    User, UserSession, Location, Reference, DeliveryRoute, LocationStatusHistory,
+    User, UserSession, EmailLoginCode, InitialAdminClaim, Location, Reference, DeliveryRoute, LocationStatusHistory,
     UserCreate, UserResponse,
     LocationCreate, LocationResponse, LocationUpdateDelivered,
     ReferenceCreate, ReferenceResponse,
@@ -206,62 +208,148 @@ def offline_map_status():
 # AUTHENTICATION
 # ============================================================
 
-@router.post(
-    "/register",
-    response_model=UserResponse,
-    status_code=status.HTTP_201_CREATED
-)
-def register_user(user_in: UserCreate, db: Session = Depends(get_db)):
-    if db.query(User).count() > 0:
-        raise HTTPException(status_code=403, detail="La cuenta inicial ya fue creada. Inicia sesión o solicita al administrador que cree tu usuario.")
-    email = (user_in.email or "").strip().lower()
-    if email != "jorgebotero190@gmail.com":
-        raise HTTPException(status_code=403, detail="El registro inicial está reservado al correo autorizado.")
-    if len(user_in.password) < 8:
-        raise HTTPException(status_code=422, detail="La contraseña debe tener al menos 8 caracteres.")
-    username = (user_in.username or email).strip()
-    new_user = User(
-        username=username,
+def login_code_hash(email: str, code: str) -> str:
+    secret = os.getenv("SECRET_KEY", "ruta-clara-development-key").encode("utf-8")
+    return hmac.new(secret, f"{email}:{code}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def send_login_code(email: str, code: str) -> None:
+    host = os.getenv("SMTP_HOST", "").strip()
+    sender = os.getenv("SMTP_FROM", "").strip()
+    if not host or not sender:
+        raise RuntimeError("Configura SMTP_HOST y SMTP_FROM para habilitar el ingreso por correo.")
+    message = EmailMessage()
+    message["Subject"] = "Tu código de acceso a Ruta Clara"
+    message["From"] = sender
+    message["To"] = email
+    message.set_content(f"Tu código de acceso a Ruta Clara es: {code}\n\nVence en 10 minutos. Si no solicitaste este código, ignora este mensaje.")
+    port = int(os.getenv("SMTP_PORT", "587"))
+    username = os.getenv("SMTP_USER", "").strip()
+    password = os.getenv("SMTP_PASSWORD", "")
+    if os.getenv("SMTP_USE_SSL", "false").lower() == "true":
+        with smtplib.SMTP_SSL(host, port, timeout=15) as server:
+            if username:
+                server.login(username, password)
+            server.send_message(message)
+    else:
+        with smtplib.SMTP(host, port, timeout=15) as server:
+            server.ehlo()
+            if os.getenv("SMTP_USE_TLS", "true").lower() == "true":
+                server.starttls()
+                server.ehlo()
+            if username:
+                server.login(username, password)
+            server.send_message(message)
+
+
+@router.post("/auth/request-code", tags=["Authentication"])
+def request_email_login_code(payload: dict, db: Session = Depends(get_db)):
+    email = str(payload.get("email", "")).strip().lower()
+    if len(email) > 320 or email.count("@") != 1 or "." not in email.rsplit("@", 1)[-1]:
+        raise HTTPException(status_code=422, detail="Ingresa un correo electrónico válido.")
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    user_count = db.query(User).count()
+    if user_count == 0:
+        initial_admin_email = os.getenv("INITIAL_ADMIN_EMAIL", "").strip().lower()
+        is_production = os.getenv("RAILWAY_ENVIRONMENT_NAME", "").strip().lower() == "production" or os.getenv("ENVIRONMENT", "").strip().lower() in {"production", "prod"}
+        if is_production and not initial_admin_email:
+            raise HTTPException(status_code=503, detail="Configura INITIAL_ADMIN_EMAIL antes del primer acceso.")
+        if initial_admin_email and email != initial_admin_email:
+            return {"message": "Si el correo está autorizado, recibirás un código de acceso."}
+    user = db.query(User).filter(User.email == email).first()
+    if user_count and (not user or user.disabled):
+        return {"message": "Si el correo está autorizado, recibirás un código de acceso."}
+    recent = db.query(EmailLoginCode).filter(
+        EmailLoginCode.email == email,
+        EmailLoginCode.consumed_at.is_(None),
+        EmailLoginCode.created_at >= now - timedelta(seconds=60)
+    ).first()
+    if recent:
+        return {"message": "Si el correo está autorizado, recibirás un código de acceso."}
+    code = f"{secrets.randbelow(900000) + 100000:06d}"
+    try:
+        send_login_code(email, code)
+    except Exception as error:
+        logger.error("No se pudo enviar el código de acceso: %s", error)
+        raise HTTPException(status_code=503, detail="No está disponible el envío de correo. Contacta al administrador.")
+    db.query(EmailLoginCode).filter(
+        EmailLoginCode.email == email,
+        EmailLoginCode.consumed_at.is_(None)
+    ).update({EmailLoginCode.consumed_at: now}, synchronize_session=False)
+    db.add(EmailLoginCode(
         email=email,
-        hashed_password=get_password_hash(user_in.password),
-        disabled=False,
-        role="admin"
-    )
-
-    db.add(new_user)
+        code_hash=login_code_hash(email, code),
+        created_at=now,
+        expires_at=now + timedelta(minutes=10),
+        attempts=0
+    ))
     db.commit()
-    db.refresh(new_user)
-
-    return new_user
+    return {"message": "Si el correo está autorizado, recibirás un código de acceso."}
 
 
-@router.post("/token", response_model=Token)
-def login_for_access_token(
-    form_data: OAuth2PasswordRequestForm = Depends(),
-    db: Session = Depends(get_db)
-):
-    user = authenticate_user(
-        db,
-        form_data.username,
-        form_data.password
-    )
-
+@router.post("/auth/verify-code", response_model=Token, tags=["Authentication"])
+def verify_email_login_code(payload: dict, db: Session = Depends(get_db)):
+    email = str(payload.get("email", "")).strip().lower()
+    code = str(payload.get("code", "")).strip()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    challenge = db.query(EmailLoginCode).filter(
+        EmailLoginCode.email == email,
+        EmailLoginCode.consumed_at.is_(None)
+    ).order_by(EmailLoginCode.created_at.desc(), EmailLoginCode.id.desc()).first()
+    if not challenge or challenge.expires_at < now or challenge.attempts >= 5:
+        raise HTTPException(status_code=401, detail="Código inválido o vencido. Solicita uno nuevo.")
+    if not hmac.compare_digest(challenge.code_hash, login_code_hash(email, code)):
+        challenge.attempts += 1
+        if challenge.attempts >= 5:
+            challenge.consumed_at = now
+        db.commit()
+        raise HTTPException(status_code=401, detail="Código inválido o vencido. Solicita uno nuevo.")
+    user = db.query(User).filter(User.email == email).first()
+    if user and user.disabled:
+        raise HTTPException(status_code=403, detail="Esta cuenta está desactivada.")
     if not user:
-        raise HTTPException(
-            status_code=401,
-            detail="Correo o contraseña incorrectos.",
-            headers={"WWW-Authenticate": "Bearer"}
+        if db.query(User).count() > 0:
+            raise HTTPException(status_code=401, detail="Código inválido o vencido. Solicita uno nuevo.")
+        initial_admin_email = os.getenv("INITIAL_ADMIN_EMAIL", "").strip().lower()
+        is_production = os.getenv("RAILWAY_ENVIRONMENT_NAME", "").strip().lower() == "production" or os.getenv("ENVIRONMENT", "").strip().lower() in {"production", "prod"}
+        if (is_production and not initial_admin_email) or (initial_admin_email and email != initial_admin_email):
+            raise HTTPException(status_code=401, detail="El correo no está autorizado para crear la cuenta inicial.")
+        claim = db.query(InitialAdminClaim).filter(InitialAdminClaim.id == 1).first()
+        if claim and claim.email != email:
+            raise HTTPException(status_code=401, detail="La cuenta inicial ya fue reclamada por otro correo.")
+        if not claim:
+            db.add(InitialAdminClaim(id=1, email=email))
+        user = User(
+            username=email,
+            email=email,
+            hashed_password=get_password_hash(secrets.token_urlsafe(48)),
+            disabled=False,
+            role="admin"
         )
-
+        db.add(user)
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            claim = db.query(InitialAdminClaim).filter(InitialAdminClaim.id == 1).first()
+            user = db.query(User).filter(User.email == email).first()
+            if (claim and claim.email != email) or not user or user.disabled:
+                raise HTTPException(status_code=409, detail="La cuenta inicial ya fue creada. Solicita un código para tu correo registrado.")
+    challenge.consumed_at = now
     token = secrets.token_urlsafe(48)
-    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
-    db.add(UserSession(user_id=user.id, token_hash=token_hash))
+    db.add(UserSession(user_id=user.id, token_hash=hashlib.sha256(token.encode("utf-8")).hexdigest()))
     db.commit()
+    return {"access_token": token, "token_type": "bearer"}
 
-    return {
-        "access_token": token,
-        "token_type": "bearer"
-    }
+
+@router.post("/register", status_code=410, tags=["Authentication"])
+def register_disabled():
+    raise HTTPException(status_code=410, detail="El registro inicial ahora se realiza mediante código de verificación por correo.")
+
+
+@router.post("/token", status_code=410, tags=["Authentication"])
+def password_login_disabled():
+    raise HTTPException(status_code=410, detail="El ingreso ahora se realiza mediante código de verificación por correo.")
 
 
 @router.post("/logout", status_code=204, tags=["Authentication"])
@@ -320,15 +408,13 @@ def admin_create_user(user_in: UserCreate, db: Session = Depends(get_db), admin:
     email = (user_in.email or "").strip().lower()
     if not email or "@" not in email or "." not in email.split("@")[-1]:
         raise HTTPException(status_code=422, detail="Ingresa un correo electrónico válido.")
-    if len(user_in.password) < 8:
-        raise HTTPException(status_code=422, detail="La contraseña debe tener al menos 8 caracteres.")
     role = user_in.role or "operator"
     if role not in {"admin", "operator", "driver"}:
         raise HTTPException(status_code=422, detail="Rol no válido.")
     username = (user_in.username or email).strip()
     if db.query(User).filter((User.username == username) | (User.email == email)).first():
         raise HTTPException(status_code=409, detail="El correo ya está registrado.")
-    user = User(username=username, email=email, hashed_password=get_password_hash(user_in.password), disabled=False, role=role)
+    user = User(username=username, email=email, hashed_password=get_password_hash(user_in.password or secrets.token_urlsafe(48)), disabled=False, role=role)
     db.add(user)
     db.commit()
     db.refresh(user)

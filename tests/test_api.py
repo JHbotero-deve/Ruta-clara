@@ -8,6 +8,7 @@ from sqlalchemy.orm import sessionmaker
 
 from database import get_db
 from src.models import Base
+from src import routes as api_routes
 from src.routes import GEOCODE_CACHE, address_number_tokens_match, clean_address_for_geocoding
 from src.main import app
 
@@ -44,10 +45,17 @@ def setup_db():
 client = TestClient(app)
 
 
+def email_login(email):
+    sent = []
+    api_routes.send_login_code = lambda recipient, code: sent.append(code)
+    requested = client.post("/auth/request-code", json={"email": email})
+    assert requested.status_code == 200, requested.text
+    assert sent, "El código no fue enviado en la prueba."
+    return client.post("/auth/verify-code", json={"email": email, "code": sent[-1]})
+
+
 def admin_headers():
-    response = client.post("/register", json={"email": "jorgebotero190@gmail.com", "password": "Password123!"})
-    assert response.status_code == 201, response.text
-    token = client.post("/token", data={"username": "jorgebotero190@gmail.com", "password": "Password123!"})
+    token = email_login("admin@rutaclara.test")
     assert token.status_code == 200, token.text
     return {"Authorization": f"Bearer {token.json()['access_token']}"}
 
@@ -58,33 +66,81 @@ def test_health_check():
     assert response.json() == {"status": "ok", "version": "1.1.0"}
 
 
-def test_user_registration_and_login():
-    reg_payload = {
-        "email": "jorgebotero190@gmail.com",
-        "password": "Password123!"
-    }
-    res_reg = client.post("/register", json=reg_payload)
-    assert res_reg.status_code == 201
-    data = res_reg.json()
-    assert data["email"] == "jorgebotero190@gmail.com"
-    assert "id" in data
+def test_passwordless_email_login_and_session():
+    sent = []
+    api_routes.send_login_code = lambda email, code: sent.append((email, code))
+    requested = client.post("/auth/request-code", json={"email": "admin@rutaclara.test"})
+    assert requested.status_code == 200
+    assert requested.json()["message"]
+    assert sent and sent[0][0] == "admin@rutaclara.test"
 
-    # Login
-    login_data = {
-        "username": "jorgebotero190@gmail.com",
-        "password": "Password123!"
-    }
-    res_login = client.post("/token", data=login_data)
-    assert res_login.status_code == 200
-    token_json = res_login.json()
-    assert "access_token" in token_json
-    assert token_json["token_type"] == "bearer"
+    verified = client.post("/auth/verify-code", json={"email": "admin@rutaclara.test", "code": sent[0][1]})
+    assert verified.status_code == 200, verified.text
+    token = verified.json()
+    assert token["token_type"] == "bearer"
+    headers = {"Authorization": f"Bearer {token['access_token']}"}
+    me = client.get("/users/me", headers=headers)
+    assert me.status_code == 200
+    assert me.json()["email"] == "admin@rutaclara.test"
+    assert me.json()["role"] == "admin"
 
-    # Fetch user info
-    headers = {"Authorization": f"Bearer {token_json['access_token']}"}
-    res_me = client.get("/users/me", headers=headers)
-    assert res_me.status_code == 200
-    assert res_me.json()["email"] == "jorgebotero190@gmail.com"
+    reused = client.post("/auth/verify-code", json={"email": "admin@rutaclara.test", "code": sent[0][1]})
+    assert reused.status_code == 401
+    assert client.post("/token", data={"username": "admin@rutaclara.test", "password": "anything"}).status_code == 410
+
+
+def test_only_first_verified_email_can_create_initial_admin():
+    sent = {}
+    api_routes.send_login_code = lambda email, code: sent.__setitem__(email, code)
+    first = client.post("/auth/request-code", json={"email": "first-admin@example.com"})
+    second = client.post("/auth/request-code", json={"email": "second-admin@example.com"})
+    assert first.status_code == second.status_code == 200
+    first_login = client.post("/auth/verify-code", json={"email": "first-admin@example.com", "code": sent["first-admin@example.com"]})
+    second_login = client.post("/auth/verify-code", json={"email": "second-admin@example.com", "code": sent["second-admin@example.com"]})
+    assert first_login.status_code == 200
+    assert second_login.status_code == 401
+
+
+def test_unknown_email_does_not_receive_code_after_admin_exists():
+    admin_headers()
+    sent = []
+    api_routes.send_login_code = lambda email, code: sent.append(email)
+    response = client.post("/auth/request-code", json={"email": "unknown@example.com"})
+    assert response.status_code == 200
+    assert response.json()["message"]
+    assert sent == []
+
+
+def test_production_requires_authorized_initial_admin_email(monkeypatch):
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "production")
+    monkeypatch.delenv("INITIAL_ADMIN_EMAIL", raising=False)
+    api_routes.send_login_code = lambda email, code: None
+    response = client.post("/auth/request-code", json={"email": "first-admin@example.com"})
+    assert response.status_code == 503
+
+
+def test_production_initial_admin_email_is_restricted(monkeypatch):
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "production")
+    monkeypatch.setenv("INITIAL_ADMIN_EMAIL", "owner@example.com")
+    sent = []
+    api_routes.send_login_code = lambda email, code: sent.append(email)
+    response = client.post("/auth/request-code", json={"email": "other@example.com"})
+    assert response.status_code == 200
+    assert sent == []
+    allowed = client.post("/auth/request-code", json={"email": "owner@example.com"})
+    assert allowed.status_code == 200
+    assert sent == ["owner@example.com"]
+
+
+def test_email_login_rejects_wrong_code_and_limits_attempts():
+    sent = []
+    api_routes.send_login_code = lambda email, code: sent.append(code)
+    client.post("/auth/request-code", json={"email": "admin@rutaclara.test"})
+    for attempt in range(5):
+        response = client.post("/auth/verify-code", json={"email": "admin@rutaclara.test", "code": "000000"})
+        assert response.status_code == 401
+    valid = client.post("/auth/verify-code", json={"email": "admin@rutaclara.test", "code": sent[0]})
+    assert valid.status_code == 401
 
 
 def test_delivery_routes_crud():
@@ -325,9 +381,9 @@ def test_ocr_delivery_label_scanner_with_eight_addresses():
 
 def test_operator_scope_and_status_audit():
     admin = admin_headers()
-    created = client.post("/admin/users", json={"username":"operador1","email":"operador@example.com","password":"Password123!"}, headers=admin)
+    created = client.post("/admin/users", json={"username":"operador1","email":"operador@example.com"}, headers=admin)
     assert created.status_code == 201, created.text
-    operator_login = client.post("/token", data={"username":"operador1","password":"Password123!"})
+    operator_login = email_login("operador@example.com")
     operator = {"Authorization": f"Bearer {operator_login.json()['access_token']}"}
     own = client.post("/locations", json={"name":"Pedido propio","latitude":6.2,"longitude":-75.5,"address":"Calle 10 # 20-30","entrance_name":"Acceso principal","entrance_confirmed":True}, headers=operator)
     other = client.post("/locations", json={"name":"Pedido admin","latitude":6.21,"longitude":-75.51,"address":"Carrera 40 # 10-20","entrance_name":"Portería","entrance_confirmed":True}, headers=admin)
@@ -359,21 +415,21 @@ def test_location_can_be_created_without_manual_entrance_data():
 def test_admin_can_create_all_three_roles_and_login_with_email():
     headers = admin_headers()
     for role, email in [("admin", "admin2@example.com"), ("operator", "operator2@example.com"), ("driver", "driver2@example.com")]:
-        created = client.post("/admin/users", json={"email": email, "password": "ClaveFacil123", "role": role}, headers=headers)
+        created = client.post("/admin/users", json={"email": email, "role": role}, headers=headers)
         assert created.status_code == 201, created.text
         assert created.json()["role"] == role
-        login = client.post("/token", data={"username": email, "password": "ClaveFacil123"})
+        login = email_login(email)
         assert login.status_code == 200, login.text
 
 
 def test_admin_assignment_driver_scope_and_dynamic_pending_route():
     admin = admin_headers()
-    driver = client.post("/admin/users", json={"email":"repartidor@example.com","password":"Password123!","role":"driver"}, headers=admin)
+    driver = client.post("/admin/users", json={"email":"repartidor@example.com","role":"driver"}, headers=admin)
     assert driver.status_code == 201, driver.text
-    login = client.post("/token", data={"username":"repartidor@example.com","password":"Password123!"})
+    login = email_login("repartidor@example.com")
     driver_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
-    other_driver = client.post("/admin/users", json={"email":"otro@example.com","password":"Password123!","role":"driver"}, headers=admin)
-    other_login = client.post("/token", data={"username":"otro@example.com","password":"Password123!"})
+    other_driver = client.post("/admin/users", json={"email":"otro@example.com","role":"driver"}, headers=admin)
+    other_login = email_login("otro@example.com")
     other_headers = {"Authorization": f"Bearer {other_login.json()['access_token']}"}
     payload = {"name":"Pedido asignado","latitude":6.2,"longitude":-75.5,"address":"Calle 10 #20-30","entrance_name":"Portería","entrance_confirmed":True}
     created = client.post("/locations", json=payload, headers=admin)
@@ -402,8 +458,8 @@ def test_admin_assignment_driver_scope_and_dynamic_pending_route():
 
 def test_public_registration_is_closed_after_first_account():
     headers = admin_headers()
-    response = client.post("/register", json={"username":"intruso","password":"Password123!"})
-    assert response.status_code == 403
+    response = client.post("/register", json={"username":"intruso"})
+    assert response.status_code == 410
     assert client.get("/admin/summary", headers=headers).status_code == 200
 
 
@@ -414,10 +470,8 @@ def test_ocr_delivery_label_rejects_invalid_image():
 
 
 def test_persistent_session_survives_requests_and_logout_revokes_it():
-    registration = client.post("/register", json={"email": "jorgebotero190@gmail.com", "password": "Password123!"})
-    assert registration.status_code == 201
-    login = client.post("/token", data={"username": "jorgebotero190@gmail.com", "password": "Password123!"})
-    second_login = client.post("/token", data={"username": "jorgebotero190@gmail.com", "password": "Password123!"})
+    login = email_login("jorgebotero190@gmail.com")
+    second_login = email_login("jorgebotero190@gmail.com")
     assert login.status_code == second_login.status_code == 200
     headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
     second_headers = {"Authorization": f"Bearer {second_login.json()['access_token']}"}
@@ -435,7 +489,6 @@ def test_delivery_route_pdf_export_and_driver_permissions():
     driver_response = client.post("/admin/users", json={
         "username": "domiciliario_pdf",
         "email": "domiciliario_pdf@example.com",
-        "password": "Password123!",
         "role": "driver"
     }, headers=admin)
     assert driver_response.status_code == 201, driver_response.text
@@ -478,7 +531,7 @@ def test_delivery_route_pdf_export_and_driver_permissions():
     assert sheet["C8"].value == "Carrera 43A # 12-34"
     assert len(sheet._images) == 1
 
-    login = client.post("/token", data={"username": "domiciliario_pdf@example.com", "password": "Password123!"})
+    login = email_login("domiciliario_pdf@example.com")
     assert login.status_code == 200
     driver_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
     driver_report = client.get(f"/export/delivery-route.pdf?route_id={route_id}", headers=driver_headers)
@@ -518,9 +571,9 @@ def test_colombian_street_abbreviations_are_normalized():
 
 def test_driver_loses_access_after_reassignment_and_cannot_delete_or_cancel():
     admin = admin_headers()
-    first = client.post("/admin/users", json={"email":"first-driver@example.com","password":"Password123!","role":"driver"}, headers=admin)
-    second = client.post("/admin/users", json={"email":"second-driver@example.com","password":"Password123!","role":"driver"}, headers=admin)
-    first_login = client.post("/token", data={"username":"first-driver@example.com","password":"Password123!"})
+    first = client.post("/admin/users", json={"email":"first-driver@example.com","role":"driver"}, headers=admin)
+    second = client.post("/admin/users", json={"email":"second-driver@example.com","role":"driver"}, headers=admin)
+    first_login = email_login("first-driver@example.com")
     first_headers = {"Authorization": f"Bearer {first_login.json()['access_token']}"}
     payload = {"name":"Pedido de prueba","latitude":6.2,"longitude":-75.5,"address":"Calle 10 #20-30","entrance_name":"Portería","entrance_confirmed":True,"client_id":"driver-sync-reassigned"}
     created = client.post("/locations", json=payload, headers=first_headers)
@@ -539,8 +592,8 @@ def test_driver_loses_access_after_reassignment_and_cannot_delete_or_cancel():
 
 def test_driver_cannot_reopen_or_change_final_delivery():
     admin = admin_headers()
-    driver = client.post("/admin/users", json={"email":"delivery-driver@example.com","password":"Password123!","role":"driver"}, headers=admin)
-    login = client.post("/token", data={"username":"delivery-driver@example.com","password":"Password123!"})
+    driver = client.post("/admin/users", json={"email":"delivery-driver@example.com","role":"driver"}, headers=admin)
+    login = email_login("delivery-driver@example.com")
     headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
     payload = {"name":"Entrega finalizada","latitude":6.2,"longitude":-75.5,"address":"Carrera 40 #10-20","entrance_name":"Acceso","entrance_confirmed":True}
     assert client.post("/locations", json={**payload,"delivered":True}, headers=admin).status_code == 422
@@ -556,8 +609,8 @@ def test_driver_cannot_reopen_or_change_final_delivery():
 
 def test_driver_cannot_mark_cancelled_order_as_delivered():
     admin = admin_headers()
-    driver = client.post("/admin/users", json={"email":"cancelled-driver@example.com","password":"Password123!","role":"driver"}, headers=admin)
-    login = client.post("/token", data={"username":"cancelled-driver@example.com","password":"Password123!"})
+    driver = client.post("/admin/users", json={"email":"cancelled-driver@example.com","role":"driver"}, headers=admin)
+    login = email_login("cancelled-driver@example.com")
     headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
     payload = {"name":"Pedido cancelado","latitude":6.2,"longitude":-75.5,"address":"Calle 20 #30-40","entrance_name":"Acceso","entrance_confirmed":True}
     created = client.post("/locations", json=payload, headers=admin)
