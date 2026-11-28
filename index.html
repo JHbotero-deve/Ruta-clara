@@ -977,7 +977,7 @@
 </head>
 
 <body>
-    <div id="loginGate" class="login-gate"><form class="login-card" onsubmit="loginRutaClara(event)"><h2>Ruta Clara</h2><p>Acceso seguro al panel de entregas</p><label>Usuario</label><input id="loginUsername" type="email" autocomplete="email" placeholder="Correo electrónico" required><label>Contraseña</label><input id="loginPassword" type="password" autocomplete="current-password" required><div id="loginError" class="login-error"></div><button type="submit">Iniciar sesión</button><button type="button" onclick="registerFirstAdmin()" style="margin-top:9px;background:#475569">Crear administrador inicial</button></form></div>
+    <div id="loginGate" class="login-gate"><form class="login-card" onsubmit="loginRutaClara(event)"><h2>Ruta Clara</h2><p>Ingresa con tu correo electrónico. Te enviaremos un código de acceso.</p><label>Correo electrónico</label><input id="loginUsername" type="email" autocomplete="email" placeholder="correo@ejemplo.com" required><div id="loginCodeWrap" style="display:none"><label>Código de verificación</label><input id="loginCode" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="Código de 6 dígitos"></div><div id="loginError" class="login-error"></div><button id="loginSubmit" type="submit">Enviar código</button><button id="loginChangeEmail" type="button" onclick="resetEmailLogin()" style="display:none;margin-top:9px;background:#475569">Cambiar correo</button></form></div>
     <!-- BARRA SUPERIOR -->
     <header class="navbar">
         <button class="menu-toggle" onclick="toggleMenu()" aria-label="Abrir menú">☰</button>
@@ -1064,7 +1064,7 @@
         <div id="viewUsers" class="tab-content">
             <div class="view-heading"><h2>Gestión de usuarios</h2></div>
             <div class="card"><form id="createOperatorForm" class="admin-form" onsubmit="createOperator(event)"><input id="newOperatorUsername" placeholder="Nombre del usuario (opcional)">
-                <input id="newOperatorEmail" type="email" placeholder="Correo electrónico" required><input id="newOperatorPassword" type="password" placeholder="Contraseña (mín. 8)" minlength="8" required><select id="newOperatorRole" required><option value="operator">Operador</option><option value="driver">Repartidor</option><option value="admin">Administrador</option></select><button type="submit">Crear usuario</button></form><div class="dashboard-table-wrap"><table class="dashboard-table"><thead><tr><th>Usuario</th><th>Correo</th><th>Rol</th><th>Estado</th><th>Acción</th></tr></thead><tbody id="adminUsersList"></tbody></table></div></div>
+                <input id="newOperatorEmail" type="email" placeholder="Correo electrónico" required><select id="newOperatorRole" required><option value="operator">Operador</option><option value="driver">Repartidor</option><option value="admin">Administrador</option></select><button type="submit">Crear usuario</button></form><div class="dashboard-table-wrap"><table class="dashboard-table"><thead><tr><th>Usuario</th><th>Correo</th><th>Rol</th><th>Estado</th><th>Acción</th></tr></thead><tbody id="adminUsersList"></tbody></table></div></div>
         </div>
 
         <!-- VISTA 1: ESCÁNER Y DIRECCIONES -->
@@ -1378,22 +1378,36 @@ Destinatario: Lucrecia Inés Vasquez"></textarea>
             return rutaFetch(input, {...init, headers});
         };
         function showLoginError(message) { document.getElementById("loginError").textContent = message || ""; }
+        let emailCodeRequested=false;
+        function resetEmailLogin(){
+            emailCodeRequested=false;
+            document.getElementById("loginUsername").readOnly=false;
+            document.getElementById("loginCodeWrap").style.display="none";
+            document.getElementById("loginCode").value="";
+            document.getElementById("loginChangeEmail").style.display="none";
+            document.getElementById("loginSubmit").textContent="Enviar código";
+            showLoginError("");
+        }
         async function loginRutaClara(event) {
             event.preventDefault(); showLoginError("");
-            const body = new URLSearchParams({username:document.getElementById("loginUsername").value.trim(),password:document.getElementById("loginPassword").value});
+            const email=document.getElementById("loginUsername").value.trim().toLowerCase();
             try {
-                const response = await rutaFetch("/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body});
-                const data = await response.json(); if(!response.ok) throw new Error(data.detail||"Credenciales incorrectas.");
-                localStorage.setItem("ruta_clara_token",data.access_token); await bootRutaClara();
-            } catch(error) { showLoginError(error.message); }
-        }
-        async function registerFirstAdmin() {
-            const email=document.getElementById("loginUsername").value.trim().toLowerCase(),password=document.getElementById("loginPassword").value;
-            if(!email||password.length<8){showLoginError("Ingresa tu correo y una contraseña de al menos 8 caracteres.");return;}
-            try {
-                const response=await rutaFetch("/register",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({email,password})});
-                const data=await response.json();if(!response.ok)throw new Error(data.detail||"No se pudo crear el administrador inicial.");
-                showLoginError("Administrador creado. Ahora inicia sesión.");
+                if(!emailCodeRequested){
+                    const response=await rutaFetch("/auth/request-code",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({email})});
+                    const data=await response.json();if(!response.ok)throw new Error(data.detail||"No se pudo enviar el código.");
+                    emailCodeRequested=true;
+                    document.getElementById("loginUsername").readOnly=true;
+                    document.getElementById("loginCodeWrap").style.display="block";
+                    document.getElementById("loginCode").required=true;
+                    document.getElementById("loginChangeEmail").style.display="block";
+                    document.getElementById("loginSubmit").textContent="Verificar e ingresar";
+                    showLoginError(data.message||"Si el correo está autorizado, recibirás un código.");
+                    return;
+                }
+                const code=document.getElementById("loginCode").value.trim();
+                const response=await rutaFetch("/auth/verify-code",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({email,code})});
+                const data=await response.json();if(!response.ok)throw new Error(data.detail||"No se pudo verificar el código.");
+                localStorage.setItem("ruta_clara_token",data.access_token);await bootRutaClara();
             } catch(error){showLoginError(error.message);}
         }
         function activateRutaClaraSession(user,message=""){
@@ -1539,7 +1553,7 @@ Destinatario: Lucrecia Inés Vasquez"></textarea>
             document.getElementById("adminUsersList").innerHTML=users.map(user=>'<tr><td>'+escapeHtml(user.username)+'</td><td>'+escapeHtml(user.email||"—")+'</td><td>'+(({admin:"Administrador",operator:"Operador",driver:"Repartidor"}[user.role]||"Usuario"))+'</td><td>'+(user.disabled?"Desactivado":"Activo")+'</td><td>'+(user.role==="admin"?"—":'<button class="btn-route-action" onclick="setOperatorDisabled('+user.id+','+(!user.disabled)+')">'+(user.disabled?"Activar":"Desactivar")+'</button>')+'</td></tr>').join("");
         }
         async function createOperator(event){
-            event.preventDefault();const payload={username:document.getElementById("newOperatorUsername").value.trim()||null,email:document.getElementById("newOperatorEmail").value.trim().toLowerCase(),password:document.getElementById("newOperatorPassword").value,role:document.getElementById("newOperatorRole").value};
+            event.preventDefault();const payload={username:document.getElementById("newOperatorUsername").value.trim()||null,email:document.getElementById("newOperatorEmail").value.trim().toLowerCase(),role:document.getElementById("newOperatorRole").value};
             const response=await fetch("/admin/users",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)}),data=await response.json();
             if(!response.ok){alert(data.detail||"No se pudo crear el usuario.");return;}event.target.reset();await loadAdminUsers();alert("Usuario creado correctamente.");
         }
