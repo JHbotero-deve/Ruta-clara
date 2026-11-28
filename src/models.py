@@ -60,6 +60,14 @@ class EmailLoginCode(Base):
     consumed_at = Column(DateTime, nullable=True)
 
 
+class InitialAdminClaim(Base):
+    __tablename__ = "initial_admin_claims"
+
+    id = Column(Integer, primary_key=True)
+    email = Column(String(320), nullable=False, unique=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)
+
+
 class DeliveryRoute(Base):
     """Agrupador de paradas en una ruta específica (ej. Mañana, Tarde, Envigado)."""
     __tablename__ = "delivery_routes"
