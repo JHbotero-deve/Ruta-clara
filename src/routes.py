@@ -249,6 +249,13 @@ def request_email_login_code(payload: dict, db: Session = Depends(get_db)):
         raise HTTPException(status_code=422, detail="Ingresa un correo electrónico válido.")
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     user_count = db.query(User).count()
+    if user_count == 0:
+        initial_admin_email = os.getenv("INITIAL_ADMIN_EMAIL", "").strip().lower()
+        is_production = os.getenv("RAILWAY_ENVIRONMENT_NAME", "").strip().lower() == "production" or os.getenv("ENVIRONMENT", "").strip().lower() in {"production", "prod"}
+        if is_production and not initial_admin_email:
+            raise HTTPException(status_code=503, detail="Configura INITIAL_ADMIN_EMAIL antes del primer acceso.")
+        if initial_admin_email and email != initial_admin_email:
+            return {"message": "Si el correo está autorizado, recibirás un código de acceso."}
     user = db.query(User).filter(User.email == email).first()
     if user_count and (not user or user.disabled):
         return {"message": "Si el correo está autorizado, recibirás un código de acceso."}
@@ -303,6 +310,10 @@ def verify_email_login_code(payload: dict, db: Session = Depends(get_db)):
     if not user:
         if db.query(User).count() > 0:
             raise HTTPException(status_code=401, detail="Código inválido o vencido. Solicita uno nuevo.")
+        initial_admin_email = os.getenv("INITIAL_ADMIN_EMAIL", "").strip().lower()
+        is_production = os.getenv("RAILWAY_ENVIRONMENT_NAME", "").strip().lower() == "production" or os.getenv("ENVIRONMENT", "").strip().lower() in {"production", "prod"}
+        if (is_production and not initial_admin_email) or (initial_admin_email and email != initial_admin_email):
+            raise HTTPException(status_code=401, detail="El correo no está autorizado para crear la cuenta inicial.")
         claim = db.query(InitialAdminClaim).filter(InitialAdminClaim.id == 1).first()
         if claim and claim.email != email:
             raise HTTPException(status_code=401, detail="La cuenta inicial ya fue reclamada por otro correo.")
