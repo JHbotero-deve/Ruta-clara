@@ -468,7 +468,6 @@ def test_delivery_route_pdf_export_and_driver_permissions():
     driver_response = client.post("/admin/users", json={
         "username": "domiciliario_pdf",
         "email": "domiciliario_pdf@example.com",
-        "password": "Password123!",
         "role": "driver"
     }, headers=admin)
     assert driver_response.status_code == 201, driver_response.text
