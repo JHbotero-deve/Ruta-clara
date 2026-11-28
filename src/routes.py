@@ -35,7 +35,7 @@ from src.auth import (
     oauth2_scheme,
 )
 from src.models import (
-    User, UserSession, EmailLoginCode, Location, Reference, DeliveryRoute, LocationStatusHistory,
+    User, UserSession, EmailLoginCode, InitialAdminClaim, Location, Reference, DeliveryRoute, LocationStatusHistory,
     UserCreate, UserResponse,
     LocationCreate, LocationResponse, LocationUpdateDelivered,
     ReferenceCreate, ReferenceResponse,
@@ -303,6 +303,11 @@ def verify_email_login_code(payload: dict, db: Session = Depends(get_db)):
     if not user:
         if db.query(User).count() > 0:
             raise HTTPException(status_code=401, detail="Código inválido o vencido. Solicita uno nuevo.")
+        claim = db.query(InitialAdminClaim).filter(InitialAdminClaim.id == 1).first()
+        if claim and claim.email != email:
+            raise HTTPException(status_code=401, detail="La cuenta inicial ya fue reclamada por otro correo.")
+        if not claim:
+            db.add(InitialAdminClaim(id=1, email=email))
         user = User(
             username=email,
             email=email,
@@ -315,9 +320,10 @@ def verify_email_login_code(payload: dict, db: Session = Depends(get_db)):
             db.flush()
         except IntegrityError:
             db.rollback()
+            claim = db.query(InitialAdminClaim).filter(InitialAdminClaim.id == 1).first()
             user = db.query(User).filter(User.email == email).first()
-            if not user or user.disabled:
-                raise HTTPException(status_code=409, detail="No se pudo crear la cuenta inicial. Solicita un nuevo código.")
+            if (claim and claim.email != email) or not user or user.disabled:
+                raise HTTPException(status_code=409, detail="La cuenta inicial ya fue creada. Solicita un código para tu correo registrado.")
     challenge.consumed_at = now
     token = secrets.token_urlsafe(48)
     db.add(UserSession(user_id=user.id, token_hash=hashlib.sha256(token.encode("utf-8")).hexdigest()))
