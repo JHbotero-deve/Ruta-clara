@@ -354,11 +354,11 @@ def password_login_disabled():
 
 @router.post("/logout", status_code=204, tags=["Authentication"])
 def logout(
-    credentials = Depends(oauth2_scheme),
+    token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user)
 ):
-    token_hash = hashlib.sha256(credentials.credentials.encode("utf-8")).hexdigest()
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
     persistent_session = db.query(UserSession).filter(
         UserSession.user_id == current_user.id,
         UserSession.token_hash == token_hash,
