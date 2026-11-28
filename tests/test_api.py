@@ -111,6 +111,27 @@ def test_unknown_email_does_not_receive_code_after_admin_exists():
     assert sent == []
 
 
+def test_production_requires_authorized_initial_admin_email(monkeypatch):
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "production")
+    monkeypatch.delenv("INITIAL_ADMIN_EMAIL", raising=False)
+    api_routes.send_login_code = lambda email, code: None
+    response = client.post("/auth/request-code", json={"email": "first-admin@example.com"})
+    assert response.status_code == 503
+
+
+def test_production_initial_admin_email_is_restricted(monkeypatch):
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "production")
+    monkeypatch.setenv("INITIAL_ADMIN_EMAIL", "owner@example.com")
+    sent = []
+    api_routes.send_login_code = lambda email, code: sent.append(email)
+    response = client.post("/auth/request-code", json={"email": "other@example.com"})
+    assert response.status_code == 200
+    assert sent == []
+    allowed = client.post("/auth/request-code", json={"email": "owner@example.com"})
+    assert allowed.status_code == 200
+    assert sent == ["owner@example.com"]
+
+
 def test_email_login_rejects_wrong_code_and_limits_attempts():
     sent = []
     api_routes.send_login_code = lambda email, code: sent.append(code)
